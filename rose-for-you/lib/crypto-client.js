@@ -19,7 +19,10 @@ export function cryptoAvailable() {
 export function toBase64Url(bytes) {
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return btoa(binary)
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
 }
 
 export function fromBase64Url(text) {
@@ -37,7 +40,7 @@ function associatedData(slug) {
   return encoder.encode(`rose:v1|${slug}`);
 }
 
-export async function encryptRose({ slug, to, note }) {
+export async function encryptRose({ slug, to, note, exp }) {
   const keyBytes = crypto.getRandomValues(new Uint8Array(KEY_BYTES));
   const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
   const key = await crypto.subtle.importKey(
@@ -47,9 +50,14 @@ export async function encryptRose({ slug, to, note }) {
     false,
     ["encrypt"],
   );
-  const payload = JSON.stringify({ v: 1, to, note });
+  const payload = JSON.stringify({ v: 1, to, note, exp });
   const cipher = await crypto.subtle.encrypt(
-    { name: "AES-GCM", iv, additionalData: associatedData(slug), tagLength: 128 },
+    {
+      name: "AES-GCM",
+      iv,
+      additionalData: associatedData(slug),
+      tagLength: 128,
+    },
     key,
     encoder.encode(payload),
   );
@@ -76,7 +84,12 @@ export async function decryptRose({ slug, key, iv, ct }) {
   let plain;
   try {
     plain = await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv: rawIv, additionalData: associatedData(slug), tagLength: 128 },
+      {
+        name: "AES-GCM",
+        iv: rawIv,
+        additionalData: associatedData(slug),
+        tagLength: 128,
+      },
       cryptoKey,
       rawCt,
     );
@@ -88,11 +101,17 @@ export async function decryptRose({ slug, key, iv, ct }) {
   return {
     to: typeof data.to === "string" ? data.to : "",
     note: typeof data.note === "string" ? data.note : "",
+    exp: typeof data.exp === "number" ? data.exp : 0,
   };
 }
 
-// Reads the key from the URL fragment, e.g. /s/imadethisforyou#k=<key>.
-export function readKeyFromHash(hash) {
+// The whole message lives in the URL fragment: /s/rose#k=<key>&i=<iv>&c=<ciphertext>.
+// Browsers never send the fragment to a server, so no backend or database is needed.
+export function readShareFromHash(hash) {
   const params = new URLSearchParams(String(hash || "").replace(/^#/, ""));
-  return params.get("k") || "";
+  return {
+    key: params.get("k") || "",
+    iv: params.get("i") || "",
+    ct: params.get("c") || "",
+  };
 }
