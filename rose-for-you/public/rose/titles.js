@@ -46,10 +46,6 @@ function intro(t) {
   c.scale(0.96 + 0.018 * t, 0.96 + 0.018 * t);
   c.translate(-540, -295);
   let v = -18 + S(0.0, 0.82, t) * 18;
-  c.fillStyle = "#ffb48e";
-  gleam(c, 425, 165 + v, 9, 0.07 * t);
-  gleam(c, 655, 165 + v, 9, 0.07 * t);
-  words("POV", 545, 177 + v, "bold 32px Arial", blush, a, 11);
   words(
     "I coded you a rose that says",
     540,
