@@ -165,16 +165,27 @@ function garden(atlas, random, options = {}) {
     { english: -1, swap: -1, french: -1, bengali: -1 },
     options.featured,
   );
+  // q scales the drawing buffer (see setQuality in film.js); the shader works in
+  // clip space, so only point sizes (uPx) and the viewport need to follow it.
+  let q = options.quality > 0 ? options.quality : 1;
   const layer = document.createElement("canvas");
-  layer.width = 1080;
-  layer.height = 1920;
+  layer.width = Math.round(1080 * q);
+  layer.height = Math.round(1920 * q);
+  // No MSAA and no preserved buffer: the film is drawn into the 2D canvas right
+  // after each render, and both options cost a lot of GPU memory on phones.
   const gl = layer.getContext("webgl2", {
     alpha: true,
     premultipliedAlpha: true,
-    antialias: true,
-    preserveDrawingBuffer: true,
+    antialias: false,
+    preserveDrawingBuffer: false,
   });
   if (!gl) throw Error("This film requires WebGL 2.");
+  function resize(next) {
+    q = next;
+    layer.width = Math.round(1080 * q);
+    layer.height = Math.round(1920 * q);
+    gl.viewport(0, 0, layer.width, layer.height);
+  }
   const tex = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, tex);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, atlas);
@@ -192,6 +203,7 @@ function garden(atlas, random, options = {}) {
   in vec4 data;
   out vec3 radiance;
   out float power;
+  uniform float uPx;
   ` +
     surface +
     `
@@ -216,7 +228,7 @@ function garden(atlas, random, options = {}) {
     density*=1.-.68*loose;
     radiance*=level*mix(density*(.5+phase*.73+shimmer),.62+shimmer,hot);
     power=hot;
-    gl_PointSize=scale*(2.16+1.46*phase+1.8*shimmer+hot*(4.+22.*shimmer));
+    gl_PointSize=uPx*scale*(2.16+1.46*phase+1.8*shimmer+hot*(4.+22.*shimmer));
     gl_Position=vec4(q.xy,q.z-.001-.13*loose,1.);
   }`;
   const pFrag = `#version 300 es
@@ -266,11 +278,13 @@ function garden(atlas, random, options = {}) {
     const debug = gl.getUniformLocation(prog, "debugMode");
     const meta = gl.getUniformLocation(prog, "uMeta");
     const featuredLoc = gl.getUniformLocation(prog, "uFeatured");
+    const px = gl.getUniformLocation(prog, "uPx");
     return (t, mode = 0) => {
       gl.useProgram(prog);
       gl.bindVertexArray(vao);
       gl.uniform1f(time, t);
       gl.uniform1i(debug, mode);
+      if (px) gl.uniform1f(px, q);
       if (meta) {
         gl.uniform2f(meta, phraseCount, nameTile);
         gl.uniform4f(
@@ -326,7 +340,7 @@ function garden(atlas, random, options = {}) {
         else if (id === featured.english) id = featured.swap;
         if (nameTile >= 0 && linear % 17 === 0) id = nameTile;
         const at = (id % 8) * 512 + Math.floor(id / 8) * 128 * 4096;
-        const count = i < 32 ? (row === 35 ? 90 : 24) : i === 32 ? 19 : 37;
+        const count = Math.ceil((i < 32 ? (row === 35 ? 90 : 24) : i === 32 ? 19 : 37) * (0.4 + 0.6 * q));
         for (let n = 0; n < count; n++) {
           let x, y;
           do {
@@ -345,13 +359,15 @@ function garden(atlas, random, options = {}) {
     stars = pass(marks, null);
   window.visibility = (t) => {
     base(t, 2);
-    const bytes = new Uint8Array(1080 * 1920 * 4);
-    gl.readPixels(0, 0, 1080, 1920, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+    const bytes = new Uint8Array(layer.width * layer.height * 4);
+    gl.readPixels(0, 0, layer.width, layer.height, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
     return bytes;
   };
-  return (t, mode = 0) => {
+  const render = (t, mode = 0) => {
     base(t, mode);
     if (!mode) stars(t, mode);
     return layer;
   };
+  render.resize = resize;
+  return render;
 }
