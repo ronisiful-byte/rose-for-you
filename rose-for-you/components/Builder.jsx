@@ -24,13 +24,6 @@ function ttlLabel(minutes) {
   return option ? option.label : `${minutes} minutes`;
 }
 
-// Random short link such as "k3f9x2ab7q" (fits the slug rules in lib/constants.js).
-function randomSlug() {
-  const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
-  const bytes = crypto.getRandomValues(new Uint8Array(10));
-  return Array.from(bytes, (b) => chars[b % chars.length]).join("");
-}
-
 export default function Builder() {
   const [step, setStep] = useState(1);
   const [name, setName] = useState("");
@@ -98,7 +91,8 @@ export default function Builder() {
     setStep(2);
   }
 
-  // Called from the preview step: encrypt, store, then show the link and QR code.
+  // Called from the preview step: encrypt in the browser and put everything in the link.
+  // No server is involved, so the link works on any deployment.
   async function goShare() {
     if (share) {
       setStep(3);
@@ -113,43 +107,26 @@ export default function Builder() {
     }
     setBusy(true);
     try {
-      for (let attempt = 0; attempt < 3; attempt++) {
-        const slug = randomSlug();
-        // The key stays here and goes only into the link fragment; the API gets the IV and ciphertext.
-        const sealed = await encryptRose({
-          slug,
-          to: cleanName,
-          note: cleanNote,
-        });
-        const res = await fetch("/api/share", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            slug,
-            iv: sealed.iv,
-            ct: sealed.ct,
-            ttlMinutes: ttl,
-          }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (res.status === 409) continue; // slug already taken, try another
-        if (!res.ok || !data.ok) {
-          setError(data.message || "The link could not be created. Try again.");
-          return;
-        }
-        setShare({
-          slug: data.slug,
-          link: `${window.location.origin}/s/${data.slug}#k=${sealed.key}`,
-          expiresLabel: formatExpiry(data.expiresAt),
-        });
-        setStep(3);
-        return;
-      }
-      setError("The link could not be created. Try again.");
+      const expiresAt = Date.now() + ttl * 60 * 1000;
+      const sealed = await encryptRose({
+        slug: "rose",
+        to: cleanName,
+        note: cleanNote,
+        exp: expiresAt,
+      });
+      const hash = new URLSearchParams({
+        k: sealed.key,
+        i: sealed.iv,
+        c: sealed.ct,
+      }).toString();
+      setShare({
+        slug: "rose",
+        link: `${window.location.origin}/s/rose#${hash}`,
+        expiresLabel: formatExpiry(expiresAt),
+      });
+      setStep(3);
     } catch {
-      setError(
-        "The link could not be created. Check your connection and try again.",
-      );
+      setError("The link could not be created. Try again.");
     } finally {
       setBusy(false);
     }
