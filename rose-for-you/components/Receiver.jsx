@@ -2,7 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { NAME_MAX, NOTE_MAX } from "@/lib/constants";
-import { cryptoAvailable, decryptRose, readKeyFromHash } from "@/lib/crypto-client";
+import {
+  cryptoAvailable,
+  decryptRose,
+  readShareFromHash,
+} from "@/lib/crypto-client";
 
 function formatWhen(ms) {
   return new Date(ms).toLocaleString(undefined, {
@@ -20,9 +24,9 @@ export default function Receiver({ slug }) {
   const open = useCallback(async () => {
     setState({ phase: "loading" });
 
-    // The key lives in the URL fragment and is never sent to the API.
-    const key = readKeyFromHash(window.location.hash);
-    if (!key) {
+    // Everything (key, IV, ciphertext) is in the URL fragment; no server is called.
+    const { key, iv, ct } = readShareFromHash(window.location.hash);
+    if (!key || !iv || !ct) {
       setState({ phase: "missing-key" });
       return;
     }
@@ -31,37 +35,12 @@ export default function Receiver({ slug }) {
       return;
     }
 
-    let res;
-    let data = {};
     try {
-      res = await fetch(`/api/share/${encodeURIComponent(slug)}`, { cache: "no-store" });
-      data = await res.json().catch(() => ({}));
-    } catch {
-      setState({ phase: "error" });
-      return;
-    }
-
-    const expiresAt = typeof data.expiresAt === "number" ? data.expiresAt : null;
-
-    // Server-side expiry check comes first: 410 Gone means the TTL store or
-    // the API rejected the link, whatever the local clock says.
-    if (res.status === 410) {
-      setState({ phase: "expired", expiresAt });
-      return;
-    }
-    if (res.status === 404) {
-      setState({ phase: "not-found" });
-      return;
-    }
-    if (!res.ok || !data.ok) {
-      setState({ phase: "error" });
-      return;
-    }
-
-    try {
-      const rose = await decryptRose({ slug, key, iv: data.iv, ct: data.ct });
-      const to = rose.to.replace(/\s+/g, " ").trim().slice(0, NAME_MAX) || "you";
+      const rose = await decryptRose({ slug, key, iv, ct });
+      const to =
+        rose.to.replace(/\s+/g, " ").trim().slice(0, NAME_MAX) || "you";
       const note = rose.note.trim().slice(0, NOTE_MAX);
+      const expiresAt = rose.exp || null;
       if (!expiresAt || Date.now() >= expiresAt) {
         setState({ phase: "expired", expiresAt });
         return;
@@ -94,9 +73,12 @@ export default function Receiver({ slug }) {
       setState({ phase: "expired", expiresAt: state.expiresAt });
       return undefined;
     }
-    const timer = setTimeout(() => {
-      setState({ phase: "expired", expiresAt: state.expiresAt });
-    }, Math.min(remaining, 2147483647));
+    const timer = setTimeout(
+      () => {
+        setState({ phase: "expired", expiresAt: state.expiresAt });
+      },
+      Math.min(remaining, 2147483647),
+    );
     return () => clearTimeout(timer);
   }, [state.phase, state.expiresAt]);
 
@@ -127,10 +109,16 @@ export default function Receiver({ slug }) {
         <p className="caption-to">For {state.to}</p>
         {state.note ? <p className="caption-note">{state.note}</p> : null}
         <div className="receiver-meta">
-          <button type="button" className="btn btn-ghost btn-small" onClick={replay}>
+          <button
+            type="button"
+            className="btn btn-ghost btn-small"
+            onClick={replay}
+          >
             ↻ Replay
           </button>
-          <span className="hint">Link expires {formatWhen(state.expiresAt)}</span>
+          <span className="hint">
+            Link expires {formatWhen(state.expiresAt)}
+          </span>
         </div>
       </div>
 
