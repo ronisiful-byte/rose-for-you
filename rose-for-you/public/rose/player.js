@@ -6,9 +6,28 @@ const motion = matchMedia("(prefers-reduced-motion: reduce)");
 const MAX_PHRASES = 144;
 let playing = !motion.matches;
 let elapsed = 0, previous = null, request = 0;
+// Keep playback smooth on weak phones: if frames average slower than ~40 fps, drop the
+// render size step by step; if it is still slow at the minimum, hold a steady 30 fps.
+let capped = false, windowMs = 0, windowFrames = 0;
+function adapt(dt) {
+  if (!dt || dt > 100) return;
+  windowMs += dt;
+  if (++windowFrames < 30) return;
+  const average = windowMs / windowFrames;
+  windowMs = windowFrames = 0;
+  if (average <= 24 || capped) return;
+  if (Q > 0.5) setQuality(Q - 0.15);
+  else capped = true;
+}
 function tick(now) {
-  if (previous !== null) elapsed = (elapsed + (now - previous) / 1000) % L;
+  const dt = previous === null ? 0 : now - previous;
+  if (capped && dt && dt < 30) {
+    request = requestAnimationFrame(tick);
+    return;
+  }
+  if (previous !== null) elapsed = (elapsed + Math.min(dt, 100) / 1000) % L;
   previous = now;
+  adapt(dt);
   frame(elapsed);
   request = requestAnimationFrame(tick);
 }
