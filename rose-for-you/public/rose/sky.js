@@ -1,7 +1,10 @@
 // Floating dust, diffraction spikes and luminous clouds.
-const sky = layer(540, 960);
+// Low-frequency haze: 270 x 480 is enough (it is stretched on draw) and 4x faster to build.
+const SW = 270,
+  SH = 480;
+const sky = layer(SW, SH);
 function night() {
-  const a = sky.createImageData(540, 960);
+  const a = sky.createImageData(SW, SH);
   const n = Float32Array.from({ length: 65536 }, random);
   function noise(x, y) {
     const k = (Math.floor(x) & 255) + ((Math.floor(y) & 255) << 8);
@@ -13,10 +16,10 @@ function night() {
       dy,
     );
   }
-  for (let y = 0; y < 960; y++)
-    for (let x = 0; x < 540; x++) {
-      let u = x / 540,
-        v = y / 960,
+  for (let y = 0; y < SH; y++)
+    for (let x = 0; x < SW; x++) {
+      let u = x / SW,
+        v = y / SH,
         m = 0,
         p = u * 4 + 7,
         q = v * 5 - u * 3;
@@ -37,7 +40,7 @@ function night() {
           14 + grain + cloud * 40 + r * 16,
           255,
         ],
-        (y * 540 + x) * 4,
+        (y * SW + x) * 4,
       );
     }
   sky.putImageData(a, 0, 0);
@@ -70,7 +73,9 @@ function air(t) {
   c.drawImage(sky.canvas, -55 + shift, -82 - t * 2, W + 110, H + 230);
   c.save();
   c.globalCompositeOperation = "lighter";
-  for (let [x0, y0, v, a, i] of stars) {
+  const ns = Math.ceil(stars.length * density());
+  for (let s = 0; s < ns; s++) {
+    let [x0, y0, v, a, i] = stars[s];
     let k = 1 + v * (0.035 * t + 0.82 * d),
       x = 540 + x0 * k + 48 * sin(t * 0.21 + a),
       y = 960 + y0 * k - v * t * 10;
@@ -86,10 +91,7 @@ function air(t) {
     ][i];
     c.globalAlpha = (0.15 + 0.85 * flick) * (0.18 + 0.75 * v);
     if (v > 0.937) {
-      c.shadowColor = c.fillStyle;
-      c.shadowBlur = 13;
       gleam(c, x, y, (3 + flick * 14) * k * 0.83, 0.22 * sin(a + t * 0.51));
-      c.shadowBlur = 0;
     } else {
       c.beginPath();
       c.arc(x, y, 0.62 + v * v * 2, 0, PI * 2);
@@ -110,7 +112,9 @@ function fairy(t, front) {
   if (!on) return;
   c.save();
   c.globalCompositeOperation = "lighter";
-  for (let [v, u, k, b] of dots) {
+  const nd = Math.ceil(dots.length * density());
+  for (let d = 0; d < nd; d++) {
+    let [v, u, k, b] = dots[d];
     let a = v * 12 - t * 1.5 + 1.2;
     if (sin(a) > 0 !== front) continue;
     let r =
