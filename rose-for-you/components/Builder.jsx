@@ -1,13 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { NAME_MAX, NOTE_MAX, TTL_OPTIONS, slugError } from "@/lib/constants";
+import { NAME_MAX, NOTE_MAX, TTL_OPTIONS } from "@/lib/constants";
 import { cryptoAvailable, encryptRose } from "@/lib/crypto-client";
 
 const STEPS = [
   { id: 1, label: "Personalize" },
   { id: 2, label: "Live preview" },
-  { id: 3, label: "Share & customize" },
+  { id: 3, label: "Share" },
 ];
 
 function formatExpiry(ms) {
@@ -24,6 +24,13 @@ function ttlLabel(minutes) {
   return option ? option.label : `${minutes} minutes`;
 }
 
+// Random short link such as "k3f9x2ab7q" (fits the slug rules in lib/constants.js).
+function randomSlug() {
+  const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
+  const bytes = crypto.getRandomValues(new Uint8Array(10));
+  return Array.from(bytes, (b) => chars[b % chars.length]).join("");
+}
+
 export default function Builder() {
   const [step, setStep] = useState(1);
   const [name, setName] = useState("");
@@ -31,18 +38,12 @@ export default function Builder() {
   const [ttl, setTtl] = useState(60);
   const [previewName, setPreviewName] = useState("");
   const [formError, setFormError] = useState("");
-  const [slug, setSlug] = useState("imadethisforyou");
-  const [origin, setOrigin] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [share, setShare] = useState(null);
   const [copied, setCopied] = useState(false);
   const qrRef = useRef(null);
   const linkRef = useRef(null);
-
-  useEffect(() => {
-    setOrigin(window.location.origin);
-  }, []);
 
   // Draw the QR code whenever a new link is ready.
   useEffect(() => {
@@ -71,7 +72,7 @@ export default function Builder() {
     return () => {
       cancelled = true;
     };
-  }, [share]);
+  }, [share, step]);
 
   const cleanName = name.replace(/\s+/g, " ").trim();
   const cleanNote = note.trim();
@@ -97,14 +98,13 @@ export default function Builder() {
     setStep(2);
   }
 
-  async function createShare(event) {
-    event.preventDefault();
-    setError("");
-    const problem = slugError(slug);
-    if (problem) {
-      setError(problem);
+  // Called from the preview step: encrypt, store, then show the link and QR code.
+  async function goShare() {
+    if (share) {
+      setStep(3);
       return;
     }
+    setError("");
     if (!cryptoAvailable()) {
       setError(
         "This browser cannot encrypt because the Web Crypto API is not available. Open the site over HTTPS.",
@@ -113,33 +113,43 @@ export default function Builder() {
     }
     setBusy(true);
     try {
-      // Encrypt in the browser. The key is kept here and only added to the
-      // link fragment; the API receives the IV and ciphertext alone.
-      const sealed = await encryptRose({ slug, to: cleanName, note: cleanNote });
-      const res = await fetch("/api/share", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const slug = randomSlug();
+        // The key stays here and goes only into the link fragment; the API gets the IV and ciphertext.
+        const sealed = await encryptRose({
           slug,
-          iv: sealed.iv,
-          ct: sealed.ct,
-          ttlMinutes: ttl,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.ok) {
-        setError(data.message || "The link could not be created. Try again.");
+          to: cleanName,
+          note: cleanNote,
+        });
+        const res = await fetch("/api/share", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            slug,
+            iv: sealed.iv,
+            ct: sealed.ct,
+            ttlMinutes: ttl,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 409) continue; // slug already taken, try another
+        if (!res.ok || !data.ok) {
+          setError(data.message || "The link could not be created. Try again.");
+          return;
+        }
+        setShare({
+          slug: data.slug,
+          link: `${window.location.origin}/s/${data.slug}#k=${sealed.key}`,
+          expiresLabel: formatExpiry(data.expiresAt),
+        });
+        setStep(3);
         return;
       }
-      setShare({
-        slug: data.slug,
-        link: `${window.location.origin}/s/${data.slug}#k=${sealed.key}`,
-        expiresAt: data.expiresAt,
-        expiresLabel: formatExpiry(data.expiresAt),
-        ttlMinutes: data.ttlMinutes,
-      });
+      setError("The link could not be created. Try again.");
     } catch {
-      setError("The link could not be created. Check your connection and try again.");
+      setError(
+        "The link could not be created. Check your connection and try again.",
+      );
     } finally {
       setBusy(false);
     }
@@ -168,7 +178,9 @@ export default function Builder() {
       setError("");
       setTimeout(() => setCopied(false), 1800);
     } else {
-      setError("Copy is blocked by this browser. Select the link and copy it by hand.");
+      setError(
+        "Copy is blocked by this browser. Select the link and copy it by hand.",
+      );
     }
   }
 
@@ -188,15 +200,8 @@ export default function Builder() {
     }, "image/png");
   }
 
-  function editSlug(value) {
-    setSlug(value.toLowerCase());
-    setError("");
-    if (share) setShare(null);
-  }
-
   function resetAll() {
     setShare(null);
-    setSlug("imadethisforyou");
     setName("");
     setNote("");
     setTtl(60);
@@ -209,24 +214,28 @@ export default function Builder() {
 
   return (
     <div className="shell">
-      <header className="site-head">
-        <p className="eyebrow">
-          A Rose for You <span aria-hidden="true">•</span> 143 languages
-        </p>
-        <h1>
-          A rose, made <em>for someone</em>.
-        </h1>
-        <p className="lede">
-          Add a name and a short note. Preview the WebGL rose. Get a private link that expires on its
-          own.
-        </p>
-      </header>
+      {step === 1 ? (
+        <header className="site-head">
+          <p className="eyebrow">
+            A Rose for You <span aria-hidden="true">•</span> 143 languages
+          </p>
+          <h1>
+            A rose, made <em>for someone</em>.
+          </h1>
+          <p className="lede">
+            Add a name and a short note. Preview the WebGL rose. Get a private
+            link that expires on its own.
+          </p>
+        </header>
+      ) : null}
 
       <ol className="stepper" aria-label="Steps">
         {STEPS.map((item) => (
           <li
             key={item.id}
-            className={item.id === step ? "is-current" : item.id < step ? "is-done" : ""}
+            className={
+              item.id === step ? "is-current" : item.id < step ? "is-done" : ""
+            }
             aria-current={item.id === step ? "step" : undefined}
           >
             <span className="stepper-num">{item.id}</span>
@@ -254,8 +263,8 @@ export default function Builder() {
               required
             />
             <p className="hint">
-              The name joins the opening title and every 17th line of the rose, next to the 143
-              phrases.
+              The name joins the opening title and every 17th line of the rose,
+              next to the 143 phrases.
             </p>
           </div>
 
@@ -286,7 +295,9 @@ export default function Builder() {
               {TTL_OPTIONS.map((option) => (
                 <label
                   key={option.minutes}
-                  className={"choice" + (ttl === option.minutes ? " is-active" : "")}
+                  className={
+                    "choice" + (ttl === option.minutes ? " is-active" : "")
+                  }
                 >
                   <input
                     type="radio"
@@ -300,8 +311,8 @@ export default function Builder() {
               ))}
             </div>
             <p className="hint">
-              The server enforces a hard maximum of 4 hours. After that the link answers “expired” and
-              the stored data is deleted.
+              The server enforces a hard maximum of 4 hours. After that the link
+              answers “expired” and the stored data is deleted.
             </p>
           </fieldset>
 
@@ -336,145 +347,88 @@ export default function Builder() {
               <p className="caption-to">For {previewName}</p>
               {cleanNote ? <p className="caption-note">{cleanNote}</p> : null}
               <p className="hint">
-                “{previewName}” is drawn into the spare atlas cell, so the 143 original phrases, their
-                right-to-left shaping and all UV mapping stay untouched. The name then appears in the
-                opening title and on the petals as one of the glowing lines. Tap the rose to pause or
-                play; it runs for 28 seconds and loops.
+                The name appears in the opening title and on the petals. Tap the
+                rose to pause or play. It runs for 28 seconds and loops.
               </p>
               <p className="hint">
                 Link expiry: <strong>{ttlLabel(ttl)}</strong>
               </p>
             </div>
+            {error ? (
+              <p className="error" role="alert">
+                {error}
+              </p>
+            ) : null}
             <div className="actions actions-split">
-              <button type="button" className="btn btn-ghost" onClick={() => setStep(1)}>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => setStep(1)}
+              >
                 ← Edit details
               </button>
-              <button type="button" className="btn btn-primary" onClick={() => setStep(3)}>
-                Continue to share →
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={goShare}
+                disabled={busy}
+              >
+                {busy ? "Creating link…" : "Continue to share →"}
               </button>
             </div>
           </div>
         </section>
       ) : null}
 
-      {step === 3 ? (
-        <section aria-label="Share and customize">
-          {!share ? (
-            <form className="panel form-panel" onSubmit={createShare} noValidate>
-              <h2>Share your rose</h2>
-              <p className="hint">
-                For <strong>{previewName}</strong>
-                {cleanNote ? " with a short note" : " without a note"} · expires after{" "}
-                <strong>{ttlLabel(ttl)}</strong>
-              </p>
+      {step === 3 && share ? (
+        <section className="panel share-result" aria-label="Share">
+          <h2>Your rose link</h2>
 
-              <div className="field">
-                <label htmlFor="slug">Custom short link</label>
-                <div className="slug-row">
-                  <span className="slug-prefix">{origin}/s/</span>
-                  <input
-                    id="slug"
-                    name="slug"
-                    type="text"
-                    value={slug}
-                    onChange={(event) => editSlug(event.target.value)}
-                    maxLength={32}
-                    spellCheck={false}
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    placeholder="imadethisforyou"
-                  />
-                </div>
-                <p className="hint">
-                  3–32 characters: lowercase letters, numbers and hyphens. If the slug is taken, pick
-                  another one.
-                </p>
-              </div>
+          <div className="link-row">
+            <input
+              ref={linkRef}
+              className="link-input"
+              readOnly
+              value={share.link}
+              aria-label="Shareable link"
+              onFocus={(event) => event.target.select()}
+            />
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={copyLink}
+            >
+              {copied ? "Copied ✓" : "Copy link"}
+            </button>
+          </div>
 
-              <div className="note-box">
-                <h3>Why is the link on this domain?</h3>
-                <p>
-                  A link can only use a domain that already points to this app: the free{" "}
-                  <code>*.vercel.app</code> domain, or a domain you connect to the project in Vercel.
-                  A web page cannot register a new <code>.com</code> name at the moment you click. To
-                  use your own domain, add it in Vercel under Project → Settings → Domains, point its
-                  DNS records to Vercel, then open this page from that domain and create the link
-                  again.
-                </p>
-              </div>
+          <div className="qr-block">
+            <canvas
+              ref={qrRef}
+              className="qr"
+              aria-label="QR code for the link"
+            />
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={downloadQr}
+            >
+              Download QR
+            </button>
+          </div>
 
-              {error ? (
-                <p className="error" role="alert">
-                  {error}
-                </p>
-              ) : null}
+          <p className="hint">Expires {share.expiresLabel}</p>
 
-              <div className="actions actions-split">
-                <button type="button" className="btn btn-ghost" onClick={() => setStep(2)}>
-                  ← Back to preview
-                </button>
-                <button type="submit" className="btn btn-primary" disabled={busy}>
-                  {busy ? "Encrypting…" : "Create encrypted link"}
-                </button>
-              </div>
-            </form>
-          ) : (
-            <div className="panel share-result">
-              <p className="eyebrow eyebrow-small">Ready to send</p>
-              <h2>Your rose link is ready</h2>
-              <p className="hint">
-                Expires {share.expiresLabel} ({ttlLabel(share.ttlMinutes)}). Anyone with the full link
-                can open the rose until then.
-              </p>
+          {error ? (
+            <p className="error" role="alert">
+              {error}
+            </p>
+          ) : null}
 
-              <div className="link-row">
-                <input
-                  ref={linkRef}
-                  className="link-input"
-                  readOnly
-                  value={share.link}
-                  aria-label="Shareable link"
-                  onFocus={(event) => event.target.select()}
-                />
-                <button type="button" className="btn btn-primary" onClick={copyLink}>
-                  {copied ? "Copied ✓" : "Copy link"}
-                </button>
-              </div>
-
-              <div className="qr-block">
-                <canvas ref={qrRef} className="qr" aria-label={`QR code for the link to ${share.slug}`} />
-                <div className="qr-side">
-                  <p>
-                    The QR code holds the same link, including the decryption key. Scan it, or download
-                    it as a PNG to print or attach.
-                  </p>
-                  <button type="button" className="btn btn-secondary" onClick={downloadQr}>
-                    Download QR PNG
-                  </button>
-                </div>
-              </div>
-
-              {error ? (
-                <p className="error" role="alert">
-                  {error}
-                </p>
-              ) : null}
-            </div>
-          )}
-
-          <SecurityNote />
-
-          <div className="actions actions-split">
-            {share ? (
-              <>
-                <button type="button" className="btn btn-ghost" onClick={resetAll}>
-                  Start a new rose
-                </button>
-                <a className="btn btn-secondary" href={share.link} target="_blank" rel="noreferrer">
-                  Open receiver view ↗
-                </a>
-              </>
-            ) : null}
+          <div className="actions">
+            <button type="button" className="btn btn-ghost" onClick={resetAll}>
+              Make another rose
+            </button>
           </div>
         </section>
       ) : null}
@@ -490,32 +444,5 @@ export default function Builder() {
         </a>
       </footer>
     </div>
-  );
-}
-
-function SecurityNote() {
-  return (
-    <aside className="note-box note-security">
-      <h3>How the encryption works — and its limits</h3>
-      <ul>
-        <li>
-          Your name and note are encrypted in this browser with AES-256-GCM before upload. The server
-          stores only ciphertext and the IV.
-        </li>
-        <li>
-          The decryption key is placed after the <code>#</code> in the link. Browsers do not send that
-          part to the server, so only the link holder has the key.
-        </li>
-        <li>
-          <strong>Limit:</strong> the page that decrypts is served by this website. The site owner, or
-          anyone who can change the deployed code, could read the note. This is not a secret-free
-          zero-knowledge guarantee.
-        </li>
-        <li>
-          The server still sees the slug, the ciphertext size and the expiry time. Anyone who gets the
-          full link or QR code can open the rose until it expires, so share it privately.
-        </li>
-      </ul>
-    </aside>
   );
 }
