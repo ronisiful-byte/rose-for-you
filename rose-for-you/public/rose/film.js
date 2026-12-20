@@ -5,6 +5,16 @@ const W = 1080,
   NAME_MAX = 40,
   canvas = document.querySelector("canvas"),
   c = canvas.getContext("2d", { alpha: false });
+// Drawing code keeps 1080 x 1920 coordinates. Q only shrinks the backing store of
+// both canvases; player.js lowers it when frames run slow.
+let Q = 1;
+const density = () => 0.4 + 0.6 * Q;
+function setQuality(q) {
+  Q = Math.min(1, Math.max(0.5, q));
+  canvas.width = Math.round(W * Q);
+  canvas.height = Math.round(H * Q);
+  if (window.flower) window.flower.resize(Q);
+}
 let seed = 143;
 const random = () =>
   (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
@@ -52,19 +62,23 @@ function lettering(name, nameTile) {
   if (name && nameTile >= 0) drawPhrase(nameTile, name);
 }
 const halo = layer(540, 960),
+  soft = layer(360, 640),
   small = layer(180, 320);
+// Blur the small layers, not the full 1080 x 1920 canvas: same glow, a fraction of the cost.
+soft.filter = "blur(1.5px)";
+small.filter = "blur(5px)";
 function glow(img) {
   c.save();
-  c.drawImage(img, 0, 0);
+  c.drawImage(img, 0, 0, W, H);
   halo.clearRect(0, 0, 540, 960);
   halo.drawImage(img, 0, 0, 540, 960);
+  soft.clearRect(0, 0, 360, 640);
+  soft.drawImage(halo.canvas, 0, 0, 360, 640);
   small.clearRect(0, 0, 180, 320);
   small.drawImage(halo.canvas, 0, 0, 180, 320);
   c.globalCompositeOperation = "lighter";
-  c.filter = "blur(5px)";
   c.globalAlpha = 0.48;
-  c.drawImage(halo.canvas, 0, 0, W, H);
-  c.filter = "blur(30px)";
+  c.drawImage(soft.canvas, 0, 0, W, H);
   c.globalAlpha = 0.44;
   c.drawImage(small.canvas, 0, 0, W, H);
   c.restore();
@@ -96,12 +110,16 @@ async function init() {
     french: languages.findIndex(([n]) => n === "French"),
     bengali: languages.findIndex(([n]) => n === "Bengali"),
   };
+  // Start at the size the screen can actually show (at most 2 device pixels per CSS pixel).
+  setQuality((innerWidth * Math.min(devicePixelRatio || 1, 2)) / W);
   let flower = (window.flower = garden(atlas.canvas, random, {
+    quality: Q,
     phraseCount: languages.length,
     nameTile,
     featured,
   }));
   const paint = (t) => {
+    c.setTransform(Q, 0, 0, Q, 0, 0);
     air(t);
     fairy(t, false);
     glow(flower(t));
@@ -110,6 +128,7 @@ async function init() {
   };
   window.frame = paint;
   window.cover = () => {
+    c.setTransform(Q, 0, 0, Q, 0, 0);
     air(3);
     c.save();
     c.translate(540, 1120);
